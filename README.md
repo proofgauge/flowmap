@@ -1,0 +1,102 @@
+# flowmap
+
+Broadcast-grade **animated Sankey & alluvial flow diagram renderer** for YouTube documentaries, data explainers, and motion graphics — pure CPU Python (`Pillow` + `NumPy` + `FFmpeg`), zero GPU required.
+
+![Animated Sankey Flow Reveal](docs/demo.gif)
+
+## Proof Sheet — 4 Studio Themes & Focus Path Mode
+
+![flowmap 4-theme proof sheet](docs/proof-sheet.png)
+
+## Features
+
+- **Multi-Stage Layout Engine**: Automatic DAG stage assignment (or explicit `stage` column), iterative barycenter crossing minimization, balanced vertical node heights, and port sorting to eliminate ribbon twists.
+- **2x Supersampled Gradient Ribbons**: Smooth cubic Bézier ribbons with continuous source→target color gradients, rim edge highlights, progressive left-to-right draw-on reveal, and optional animated flow particles along each curve.
+- **Zero-Overlap Typography**: Automatic per-stage vertical collision resolution with leader ticks and theme-matched frosted backing pills on intermediate stages.
+- **Highlight-Single-Path Focus Mode**: Spotlight any node with `--focus <node>` to trace all upstream and downstream corridors while smoothly dimming unrelated flows.
+- **4 Studio Themes**:
+  - `editorial-cream` — archival documentary paper with serif masthead and print-ink ribbons
+  - `midnight-data` — dark broadcast studio with luminous ribbons and glowing particle streams
+  - `economist-clean` — crisp white financial-journalism styling with crimson masthead rule
+  - `blueprint-tech` — engineering cyanotype grid with technical monospace labels
+- **Built-in Documentary Datasets**: `national-budget`, `global-energy`, `silk-road`, plus custom CSV (`source,target,value,stage`) and structured JSON input.
+- **Broadcast Export Formats**: Static **PNG**, palette-optimized animated **GIF**, H.264 **MP4**, and transparent-alpha VP9 **WebM** (`yuva420p`) ready for DaVinci Resolve, Premiere Pro, or CapCut.
+- **Local Web UI (`flowmap studio`)**: Clean dark-mode HTTP studio with live CSV/JSON editor, dataset presets, theme switcher, focus-node spotlight, live preview, and one-click export.
+
+## Installation
+
+```bash
+pip install -e .
+```
+
+Requires Python 3.11+ (`Pillow`, `numpy`). `ffmpeg` is used for MP4, transparent WebM, and palette-optimized GIF export.
+
+## CLI Usage
+
+```bash
+# Render a built-in dataset to animated MP4
+flowmap render global-energy -o energy.mp4 --theme midnight-data --width 1920 --height 1080 --fps 30 --duration 5.0
+
+# Render transparent-alpha WebM overlay for video editing timelines
+flowmap render national-budget -o budget_overlay.webm --theme editorial-cream
+
+# Spotlight a single corridor with Focus Path Mode
+flowmap render global-energy -o renewables_focus.png --theme blueprint-tech --focus Renewables
+
+# Render from your own CSV (source,target,value,stage) or JSON file
+flowmap render my_flows.csv -o output.gif --theme economist-clean --title "Trade Balance 2026"
+
+# Launch the interactive local Web UI
+flowmap studio --port 8765
+
+# List built-in datasets and themes
+flowmap datasets
+flowmap themes
+```
+
+## Input Formats
+
+### CSV
+```csv
+source,target,value,stage
+Oil,Refining & Direct,184,0
+Coal,Power Grid,108,0
+Power Grid,Industry,62,1
+Refining & Direct,Transport,128,1
+```
+
+### JSON
+```json
+{
+  "title": "Global Primary Energy Flow",
+  "subtitle": "Primary sources to end-use sectors (EJ)",
+  "unit": "EJ",
+  "stage_labels": ["PRIMARY SOURCES", "CONVERSION", "END-USE"],
+  "links": [
+    {"source": "Oil", "target": "Refining & Direct", "value": 184, "stage": 0},
+    {"source": "Refining & Direct", "target": "Transport", "value": 128, "stage": 1}
+  ]
+}
+```
+
+## Python Library API
+
+```python
+from flowmap import RenderConfig, export_mp4, export_png, get_builtin_dataset
+
+dataset = get_builtin_dataset("silk-road")
+config = RenderConfig(
+    width=1920,
+    height=1080,
+    theme="editorial-cream",
+    particles=True,
+    focus_node="Samarkand",
+)
+
+export_png(dataset, "silk_road.png", config)
+export_mp4(dataset, "silk_road.mp4", config)
+```
+
+## License
+
+MIT License — Copyright (c) 2026 proofgauge.
