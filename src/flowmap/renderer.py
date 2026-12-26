@@ -16,6 +16,12 @@ from flowmap.models import FlowDataset, FlowNode, RenderConfig, RibbonGeometry, 
 from flowmap.themes import RGB, Theme, get_theme
 
 
+def _pixel_box(x0: float, y0: float, x1: float, y1: float) -> tuple[int, int, int, int]:
+    # Pillow 10 can invert the one-pixel strip between the rounded caps
+    # when its extent is fractional. Round only at the raster boundary.
+    return round(x0), round(y0), round(x1), round(y1)
+
+
 def _ease_out_cubic(t: float) -> float:
     t = max(0.0, min(1.0, t))
     return 1.0 - (1.0 - t) ** 3
@@ -468,7 +474,7 @@ def render_frame(
         if theme.particle_glow and (not has_focus or is_focused):
             glow_pad = 3 * s
             draw.rounded_rectangle(
-                (nx0 - glow_pad, ny0 - glow_pad, nx1 + glow_pad, ny1 + glow_pad),
+                _pixel_box(nx0 - glow_pad, ny0 - glow_pad, nx1 + glow_pad, ny1 + glow_pad),
                 radius=radius_node + glow_pad,
                 fill=(c[0], c[1], c[2], int(round(48 * n_rev))),
             )
@@ -480,7 +486,7 @@ def render_frame(
             int(round(theme.node_border_alpha * n_rev)),
         )
         draw.rounded_rectangle(
-            (nx0, ny0, nx1, ny1),
+            _pixel_box(nx0, ny0, nx1, ny1),
             radius=radius_node,
             fill=(c[0], c[1], c[2], node_alpha),
             outline=border_c,
@@ -524,7 +530,7 @@ def render_frame(
         by0 = top_y + int(round(4 * base_scale * s))
         by1 = by0 + bh_t + bp_y * 2
         draw.rounded_rectangle(
-            (bx0, by0, bx1, by1),
+            _pixel_box(bx0, by0, bx1, by1),
             radius=int(round(4 * s)),
             fill=(*theme.accent, 38),
             outline=(*theme.accent, 210),
@@ -657,7 +663,7 @@ def render_frame(
                 pill_a = int(round(theme.surface_pill_alpha * (1.0 if (not has_focus or is_focused) else 0.25) * n_rev))
                 border_a = int(round(150 * (1.0 if (not has_focus or is_focused) else 0.22) * n_rev))
                 draw.rounded_rectangle(
-                    (px0, py0, px1, py1),
+                    _pixel_box(px0, py0, px1, py1),
                     radius=int(round(4 * base_scale * s)),
                     fill=(*theme.surface_pill, pill_a),
                     outline=(*theme.surface_pill_border, border_a),

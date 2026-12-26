@@ -112,3 +112,7 @@ Covered entry points include `export_png`, `export_gif`, `export_mp4`, `export_w
 ## Interrupted exports
 
 MP4 and WebM writers check frame dimensions and counts before publishing the output. A rendering exception or keyboard interrupt stops the encoder and leaves any existing export in place. Diagnostics go to a temporary file while frames are sent, so a full error pipe cannot block the render. Only the final 2 KiB are included in encoder errors. Allow space on the temporary volume for logs.
+
+## Rendering small details
+
+Node caps and labels snap to integer pixels after layout, including at odd resolutions and 2× supersampling. CSV and JSON flows require finite, positive values. Missing or infinite measurements must be resolved before rendering.
