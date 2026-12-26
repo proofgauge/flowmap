@@ -10,6 +10,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from flowmap._output import gif_delays, staged_output
 from flowmap.layout import compute_layout
 from flowmap.models import FlowDataset, RenderConfig
 from flowmap.renderer import render_frame
@@ -58,11 +59,11 @@ def export_png(
 ) -> Path:
     """Render and save a single high-resolution PNG frame."""
     cfg = config or RenderConfig()
-    out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    img = render_frame(dataset, cfg, progress=progress, particle_phase=particle_phase)
-    img.save(out, format="PNG", optimize=True)
-    return out
+    final = Path(output_path)
+    with staged_output(final) as out:
+        img = render_frame(dataset, cfg, progress=progress, particle_phase=particle_phase)
+        img.save(out, format="PNG", optimize=True)
+        return final
 
 
 def export_gif(
@@ -72,71 +73,71 @@ def export_gif(
 ) -> Path:
     """Render and save a smooth, palette-optimized animated GIF."""
     cfg = config or RenderConfig(width=1200, height=675, fps=20, duration=4.0)
-    out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
+    final = Path(output_path)
+    with staged_output(final) as out:
 
-    frames = list(iter_animation_frames(dataset, cfg))
-    ffmpeg = shutil.which("ffmpeg")
+        frames = list(iter_animation_frames(dataset, cfg))
+        ffmpeg = shutil.which("ffmpeg")
 
-    if ffmpeg and not cfg.transparent:
-        # Use FFmpeg two-pass palettegen/paletteuse for museum-grade crisp GIFs
-        with tempfile.TemporaryDirectory(prefix="flowmap_gif_") as tmp:
-            tmp_path = Path(tmp)
-            for idx, frame in enumerate(frames):
-                frame.convert("RGB").save(tmp_path / f"f_{idx:05d}.png", format="PNG")
-            palette = tmp_path / "palette.png"
-            pattern = str(tmp_path / "f_%05d.png")
-            subprocess.run(
-                [
-                    ffmpeg,
-                    "-y",
-                    "-framerate",
-                    str(cfg.fps),
-                    "-i",
-                    pattern,
-                    "-vf",
-                    "palettegen=max_colors=256:stats_mode=diff",
-                    str(palette),
-                ],
-                check=True,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-            )
-            subprocess.run(
-                [
-                    ffmpeg,
-                    "-y",
-                    "-framerate",
-                    str(cfg.fps),
-                    "-i",
-                    pattern,
-                    "-i",
-                    str(palette),
-                    "-lavfi",
-                    "paletteuse=dither=sierra2_4a",
-                    "-loop",
-                    "0",
-                    str(out),
-                ],
-                check=True,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-            )
-        return out
+        if ffmpeg and not cfg.transparent:
+            # Use FFmpeg two-pass palettegen/paletteuse for museum-grade crisp GIFs
+            with tempfile.TemporaryDirectory(prefix="flowmap_gif_") as tmp:
+                tmp_path = Path(tmp)
+                for idx, frame in enumerate(frames):
+                    frame.convert("RGB").save(tmp_path / f"f_{idx:05d}.png", format="PNG")
+                palette = tmp_path / "palette.png"
+                pattern = str(tmp_path / "f_%05d.png")
+                subprocess.run(
+                    [
+                        ffmpeg,
+                        "-y",
+                        "-framerate",
+                        str(cfg.fps),
+                        "-i",
+                        pattern,
+                        "-vf",
+                        "palettegen=max_colors=256:stats_mode=diff",
+                        str(palette),
+                    ],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                )
+                subprocess.run(
+                    [
+                        ffmpeg,
+                        "-y",
+                        "-framerate",
+                        str(cfg.fps),
+                        "-i",
+                        pattern,
+                        "-i",
+                        str(palette),
+                        "-lavfi",
+                        "paletteuse=dither=sierra2_4a",
+                        "-loop",
+                        "0",
+                        str(out),
+                    ],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                )
+            return final
 
-    # Pure-Pillow fallback (also handles transparent GIFs)
-    duration_ms = max(20, int(round(1000.0 / max(cfg.fps, 1))))
-    quantized = [f.convert("RGB").quantize(colors=256, method=Image.Quantize.MEDIANCUT) for f in frames]
-    quantized[0].save(
-        out,
-        format="GIF",
-        save_all=True,
-        append_images=quantized[1:],
-        duration=duration_ms,
-        loop=0,
-        optimize=True,
-    )
-    return out
+        # Pure-Pillow fallback (also handles transparent GIFs)
+        duration_ms = gif_delays(len(frames), cfg.fps)
+        quantized = [f.convert("RGB").quantize(colors=256, method=Image.Quantize.MEDIANCUT) for f in frames]
+        quantized[0].save(
+            out,
+            format="GIF",
+            save_all=True,
+            append_images=quantized[1:],
+            duration=duration_ms,
+            loop=0,
+            optimize=True,
+        )
+        return final
 
 
 def export_mp4(
@@ -167,53 +168,53 @@ def export_mp4(
         )
 
     ffmpeg = _require_ffmpeg()
-    out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
+    final = Path(output_path)
+    with staged_output(final) as out:
 
-    cmd = [
-        ffmpeg,
-        "-y",
-        "-f",
-        "rawvideo",
-        "-vcodec",
-        "rawvideo",
-        "-pix_fmt",
-        "rgb24",
-        "-s",
-        f"{cfg.width}x{cfg.height}",
-        "-r",
-        str(cfg.fps),
-        "-i",
-        "-",
-        "-c:v",
-        "libx264",
-        "-pix_fmt",
-        "yuv420p",
-        "-crf",
-        "18",
-        "-preset",
-        "medium",
-        "-movflags",
-        "+faststart",
-        str(out),
-    ]
-    proc = subprocess.Popen(
-        cmd,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-    )
-    assert proc.stdin is not None
-    try:
-        for frame in iter_animation_frames(dataset, cfg):
-            proc.stdin.write(frame.convert("RGB").tobytes())
-    finally:
-        proc.stdin.close()
-    stderr = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
-    ret = proc.wait()
-    if ret != 0:
-        raise RuntimeError(f"FFmpeg MP4 encoding failed (exit {ret}): {stderr[-500:]}")
-    return out
+        cmd = [
+            ffmpeg,
+            "-y",
+            "-f",
+            "rawvideo",
+            "-vcodec",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-s",
+            f"{cfg.width}x{cfg.height}",
+            "-r",
+            str(cfg.fps),
+            "-i",
+            "-",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-crf",
+            "18",
+            "-preset",
+            "medium",
+            "-movflags",
+            "+faststart",
+            str(out),
+        ]
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        assert proc.stdin is not None
+        try:
+            for frame in iter_animation_frames(dataset, cfg):
+                proc.stdin.write(frame.convert("RGB").tobytes())
+        finally:
+            proc.stdin.close()
+        stderr = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
+        ret = proc.wait()
+        if ret != 0:
+            raise RuntimeError(f"FFmpeg MP4 encoding failed (exit {ret}): {stderr[-500:]}")
+        return final
 
 
 def export_webm(
@@ -242,50 +243,50 @@ def export_webm(
     )
 
     ffmpeg = _require_ffmpeg()
-    out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
+    final = Path(output_path)
+    with staged_output(final) as out:
 
-    cmd = [
-        ffmpeg,
-        "-y",
-        "-f",
-        "rawvideo",
-        "-vcodec",
-        "rawvideo",
-        "-pix_fmt",
-        "rgba",
-        "-s",
-        f"{cfg.width}x{cfg.height}",
-        "-r",
-        str(cfg.fps),
-        "-i",
-        "-",
-        "-c:v",
-        "libvpx-vp9",
-        "-pix_fmt",
-        "yuva420p",
-        "-b:v",
-        "0",
-        "-crf",
-        "24",
-        "-auto-alt-ref",
-        "0",
-        str(out),
-    ]
-    proc = subprocess.Popen(
-        cmd,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-    )
-    assert proc.stdin is not None
-    try:
-        for frame in iter_animation_frames(dataset, cfg):
-            proc.stdin.write(frame.convert("RGBA").tobytes())
-    finally:
-        proc.stdin.close()
-    stderr = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
-    ret = proc.wait()
-    if ret != 0:
-        raise RuntimeError(f"FFmpeg WebM encoding failed (exit {ret}): {stderr[-500:]}")
-    return out
+        cmd = [
+            ffmpeg,
+            "-y",
+            "-f",
+            "rawvideo",
+            "-vcodec",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "-s",
+            f"{cfg.width}x{cfg.height}",
+            "-r",
+            str(cfg.fps),
+            "-i",
+            "-",
+            "-c:v",
+            "libvpx-vp9",
+            "-pix_fmt",
+            "yuva420p",
+            "-b:v",
+            "0",
+            "-crf",
+            "24",
+            "-auto-alt-ref",
+            "0",
+            str(out),
+        ]
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        assert proc.stdin is not None
+        try:
+            for frame in iter_animation_frames(dataset, cfg):
+                proc.stdin.write(frame.convert("RGBA").tobytes())
+        finally:
+            proc.stdin.close()
+        stderr = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
+        ret = proc.wait()
+        if ret != 0:
+            raise RuntimeError(f"FFmpeg WebM encoding failed (exit {ret}): {stderr[-500:]}")
+        return final
