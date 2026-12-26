@@ -116,3 +116,16 @@ MP4 and WebM writers check frame dimensions and counts before publishing the out
 ## Rendering small details
 
 Node caps and labels snap to integer pixels after layout, including at odd resolutions and 2× supersampling. CSV and JSON flows require finite, positive values. Missing or infinite measurements must be resolved before rendering.
+
+### Encoder time limit
+
+The streaming FFmpeg writer allows 300 seconds for each frame write and
+another 300 seconds for the final flush and encoder exit. Rendering time
+between writes does not consume this allowance. If the encoder stops reading
+or fails to exit in time, the writer stops it and preserves the previous
+output. The error identifies the frame or finalization step.
+
+Set `FLOWMAP_ENCODER_TIMEOUT` to a positive number of seconds up to 86400
+before starting the process to change this limit. Slow storage and long
+finalization steps may need a larger allowance. This setting applies to
+the streaming writer only.
