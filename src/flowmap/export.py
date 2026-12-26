@@ -10,6 +10,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from flowmap._encoder import frame_pipe
 from flowmap._output import gif_delays, staged_output
 from flowmap.layout import compute_layout
 from flowmap.models import FlowDataset, RenderConfig
@@ -26,6 +27,10 @@ def _require_ffmpeg() -> str:
     return ffmpeg
 
 
+def _animation_count(config: RenderConfig) -> int:
+    return max(2, int(round(config.fps * config.duration)))
+
+
 def iter_animation_frames(
     dataset: FlowDataset,
     config: RenderConfig,
@@ -33,7 +38,7 @@ def iter_animation_frames(
     """Yield rendered frames for a smooth progressive left-to-right Sankey animation."""
     theme = get_theme(config.theme)
     layout = compute_layout(dataset, theme, width=config.width, height=config.height)
-    total_frames = max(2, int(round(config.fps * config.duration)))
+    total_frames = _animation_count(config)
     reveal_frames = max(1, int(round(total_frames * config.reveal_fraction)))
 
     for i in range(total_frames):
@@ -198,22 +203,11 @@ def export_mp4(
             "+faststart",
             str(out),
         ]
-        proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-        )
-        assert proc.stdin is not None
-        try:
+        with frame_pipe(
+            cmd, (cfg.width, cfg.height), "RGB", _animation_count(cfg)
+        ) as send:
             for frame in iter_animation_frames(dataset, cfg):
-                proc.stdin.write(frame.convert("RGB").tobytes())
-        finally:
-            proc.stdin.close()
-        stderr = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
-        ret = proc.wait()
-        if ret != 0:
-            raise RuntimeError(f"FFmpeg MP4 encoding failed (exit {ret}): {stderr[-500:]}")
+                send(frame)
         return final
 
 
@@ -273,20 +267,9 @@ def export_webm(
             "0",
             str(out),
         ]
-        proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-        )
-        assert proc.stdin is not None
-        try:
+        with frame_pipe(
+            cmd, (cfg.width, cfg.height), "RGBA", _animation_count(cfg)
+        ) as send:
             for frame in iter_animation_frames(dataset, cfg):
-                proc.stdin.write(frame.convert("RGBA").tobytes())
-        finally:
-            proc.stdin.close()
-        stderr = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
-        ret = proc.wait()
-        if ret != 0:
-            raise RuntimeError(f"FFmpeg WebM encoding failed (exit {ret}): {stderr[-500:]}")
+                send(frame)
         return final
