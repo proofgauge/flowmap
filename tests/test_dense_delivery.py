@@ -143,7 +143,8 @@ def test_bad_json_links(change):
 
 @pytest.mark.parametrize("loader", ["csv", "json"])
 @pytest.mark.parametrize("name", ["png", "gif", "mp4", "webm"])
-def test_aliased_input_rejected_before_rendering(tmp_path, monkeypatch, name, loader):
+@pytest.mark.parametrize("missing", [False, True])
+def test_aliased_input_rejected_before_rendering(tmp_path, monkeypatch, name, loader, missing):
     source = tmp_path / f"原本.{loader}"
     text = (
         HEADER + "A,B,1" if loader == "csv" else '{"links":[{"source":"A","target":"B","value":1}]}'
@@ -162,19 +163,60 @@ def test_aliased_input_rejected_before_rendering(tmp_path, monkeypatch, name, lo
     monkeypatch.setattr(
         writer, "render_frame", lambda *a, **kw: pytest.fail("should fail before rendering")
     )
+    destination = tmp_path / "new" / ".." / out.name if missing else out
     with pytest.raises(ValueError, match="input"):
-        getattr(writer, "export_" + name)(dataset, out)
+        getattr(writer, "export_" + name)(dataset, destination)
+    assert not (tmp_path / "new").exists()
     assert out.samefile(source) and out.read_bytes() == before
 
 
-def test_cli_alias_is_a_usage_error(tmp_path, capsys):
+@pytest.mark.parametrize("missing", [False, True])
+def test_cli_alias_is_a_usage_error(tmp_path, capsys, missing):
     source = tmp_path / "input.png"
     source.write_text(HEADER + "A,B,1", encoding="utf8")
     before = source.read_bytes()
+    out = tmp_path / "new" / ".." / source.name if missing else source
     with pytest.raises(SystemExit) as exc:
-        main(["render", str(source), "-o", str(source)])
+        main(["render", str(source), "-o", str(out)])
     assert exc.value.code == 2 and "input" in capsys.readouterr().err
     assert source.read_bytes() == before
+    assert not (tmp_path / "new").exists()
+
+
+def test_real_parent_of_directory_symlink_is_respected(tmp_path, monkeypatch):
+    source = tmp_path / "input.png"
+    source.write_text(HEADER + "A,B,1", encoding="utf8")
+    folder = tmp_path / "outside" / "sub"
+    folder.mkdir(parents=True)
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(folder, target_is_directory=True)
+    except OSError:
+        pytest.skip("Directory symlinks not supported")
+    monkeypatch.setattr(writer, "render_frame", lambda *a, **kw: Image.new("RGB", (4, 3)))
+    out = link / ".." / "new" / ".." / source.name
+    writer.export_png(load_dataset(source), out)
+    assert (folder.parent / source.name).read_bytes().startswith(b"\x89PNG")
+    assert source.read_text(encoding="utf8") == HEADER + "A,B,1"
+
+
+def test_input_hard_link_created_during_render_is_protected(tmp_path, monkeypatch):
+    source = tmp_path / "input.csv"
+    source.write_text(HEADER + "A,B,1", encoding="utf8")
+    out = tmp_path / "render.png"
+
+    def render(*args, **kwargs):
+        try:
+            out.hardlink_to(source)
+        except OSError:
+            pytest.skip("Hard links not supported")
+        return Image.new("RGB", (4, 3))
+
+    monkeypatch.setattr(writer, "render_frame", render)
+    with pytest.raises(ValueError, match="input"):
+        writer.export_png(load_dataset(source), out)
+    assert out.samefile(source)
+    assert not list(tmp_path.glob(".flowmap-*"))
 
 
 def test_interrupted_sheet_keeps_file(tmp_path, monkeypatch):

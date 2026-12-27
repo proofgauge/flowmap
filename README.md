@@ -146,7 +146,10 @@ for amounts. The link CSV round trip retains optional color fields.
 Keep JSON for dataset metadata.
 
 File loaders retain the input path. The four exporters refuse that file
-and its aliases, including hard links. For in-memory data, choose a
+and its aliases, including hard links. For example, `new/../original.png`
+cannot replace an input named `original.png` even if `new` does not exist yet.
+Directory symlinks follow their real parent. The exporter checks again before
+replacement. For in-memory data, choose a
 different output yourself. Proof sheets also use a temporary file before
 replacement. Avoid renaming inputs or sharing a destination during export.
 

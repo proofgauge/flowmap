@@ -12,19 +12,18 @@ from pathlib import Path
 from PIL import Image
 
 from flowmap._encoder import frame_pipe
-from flowmap._output import gif_delays, staged_output
+from flowmap._output import check_destination, gif_delays, staged_output
 from flowmap.layout import compute_layout
 from flowmap.models import FlowDataset, RenderConfig
 from flowmap.renderer import render_frame
 from flowmap.themes import get_theme
 
 
-def _destination(dataset: FlowDataset, output_path: str | Path) -> Path:
+def _destination(dataset: FlowDataset, output_path: str | Path) -> tuple[Path, str | None]:
     target = Path(output_path)
     source = getattr(dataset, "input_path", None)
-    if source and target.is_file() and Path(source).is_file() and target.samefile(source):
-        raise ValueError("Choose an output different from the input dataset")
-    return target
+    check_destination(target, source)
+    return target, source
 
 
 def _require_ffmpeg() -> str:
@@ -77,8 +76,8 @@ def export_png(
 ) -> Path:
     """Render and save a single high-resolution PNG frame."""
     cfg = config or RenderConfig()
-    final = _destination(dataset, output_path)
-    with staged_output(final) as out:
+    final, source = _destination(dataset, output_path)
+    with staged_output(final, source) as out:
         img = render_frame(dataset, cfg, progress=progress, particle_phase=particle_phase)
         img.save(out, format="PNG", optimize=True)
         return final
@@ -113,8 +112,8 @@ def export_gif(
 ) -> Path:
     """Render and save a smooth, palette-optimized animated GIF."""
     cfg = config or RenderConfig(width=1200, height=675, fps=20, duration=4.0)
-    final = _destination(dataset, output_path)
-    with staged_output(final) as out:
+    final, source = _destination(dataset, output_path)
+    with staged_output(final, source) as out:
 
         count = _animation_count(cfg)
         duration_ms = gif_delays(count, cfg.fps)
@@ -216,9 +215,9 @@ def export_mp4(
             reveal_fraction=cfg.reveal_fraction,
         )
 
-    final = _destination(dataset, output_path)
+    final, source = _destination(dataset, output_path)
     ffmpeg = _require_ffmpeg()
-    with staged_output(final) as out:
+    with staged_output(final, source) as out:
 
         cmd = [
             ffmpeg,
@@ -280,9 +279,9 @@ def export_webm(
         reveal_fraction=base.reveal_fraction,
     )
 
-    final = _destination(dataset, output_path)
+    final, source = _destination(dataset, output_path)
     ffmpeg = _require_ffmpeg()
-    with staged_output(final) as out:
+    with staged_output(final, source) as out:
 
         cmd = [
             ffmpeg,

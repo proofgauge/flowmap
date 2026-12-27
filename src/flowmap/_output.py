@@ -6,20 +6,32 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
+def check_destination(destination: Path, source: str | Path | None = None) -> Path:
+    # Resolve the parent, including real directory symlinks and missing/..
+    # components. Keep the last component intact to reject output symlinks.
+    target = destination.parent.resolve() / destination.name
+    if source and target.is_file() and Path(source).is_file() and target.samefile(source):
+        raise ValueError("Choose an output different from the input dataset")
+    if target.is_symlink() or (target.exists() and not target.is_file()):
+        raise ValueError(f"Choose a regular output file: {destination}")
+    return target
+
+
 @contextmanager
-def staged_output(destination: Path) -> Iterator[Path]:
+def staged_output(destination: Path, source: str | Path | None = None) -> Iterator[Path]:
     """Preserve the extension for encoders and keep rename on one filesystem."""
     destination.parent.mkdir(exist_ok=True, parents=True)
-    if destination.is_symlink() or (destination.exists() and not destination.is_file()):
-        raise ValueError(f"Choose a regular output file: {destination}")
-    with TemporaryDirectory(prefix=".flowmap-", dir=destination.parent) as directory:
+    target = check_destination(destination, source)
+    with TemporaryDirectory(prefix=".flowmap-", dir=target.parent) as directory:
         staged = Path(directory) / destination.name
         yield staged
         if not staged.is_file() or not staged.stat().st_size:
             raise RuntimeError(f"No data produced for {destination.name}")
-        if destination.is_file():
-            staged.chmod(destination.stat().st_mode & 0o777)
-        staged.replace(destination)
+        if check_destination(destination, source) != target:
+            raise ValueError("Output directory changed during export")
+        if target.is_file():
+            staged.chmod(target.stat().st_mode & 0o777)
+        staged.replace(target)
 
 
 def gif_delays(count: int, fps: float) -> list[int]:
