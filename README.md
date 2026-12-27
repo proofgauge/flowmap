@@ -117,6 +117,56 @@ MP4 and WebM writers check frame dimensions and counts before publishing the out
 
 Node caps and labels snap to integer pixels after layout, including at odd resolutions and 2× supersampling. CSV and JSON flows require finite, positive values. Missing or infinite measurements must be resolved before rendering.
 
+### Fitting many rows
+
+A flow must move forward. To show a return trip, give the returning node a
+new name, such as `Warehouse (return)`. A directed cycle now reports an
+error. Repeated links get separate bands even when they refer to the same
+Python object. Rows in one column share the available height. When standard
+labels exceed that height, the renderer tries a single line with the
+requested values and percentages. If the compact labels cannot fit at
+8 pixels, increase the dimensions, shorten names or use `--no-values`
+or `--no-percentages`. Inspect long names at the intended viewing size.
+
+This example places 48 sources on a 1280 × 720 canvas.
+
+```python
+from flowmap.datasets import load_csv_text
+from flowmap.export import export_png
+from flowmap.models import RenderConfig
+
+rows = "".join(f"S{i:02},Total,1\n" for i in range(48))
+data = load_csv_text("source,target,value\n" + rows, title="Flow from 48 sources")
+export_png(data, "flows.png", RenderConfig(width=1280, height=720, particles=False))
+```
+
+CSV files can have a UTF-8 byte order mark. Use unique, nonempty headers
+and quote fields that contain commas. Write plain numbers such as `1000`
+for amounts. The link CSV round trip retains optional color fields.
+Keep JSON for dataset metadata.
+
+File loaders retain the input path. The four exporters refuse that file
+and its aliases, including hard links. For in-memory data, choose a
+different output yourself. Proof sheets also use a temporary file before
+replacement. Avoid renaming inputs or sharing a destination during export.
+
+### GIF and transparent output
+
+The opaque FFmpeg path writes frames to a temporary PNG sequence as they
+arrive. Allow room for all of those files. FFmpeg uses a final frame delay
+computed from the clip duration. Without FFmpeg or when transparency is
+requested, the Pillow path keeps indexed frames in memory. Both paths
+validate the frame count and dimensions. Use rates up to 100 fps.
+
+GIF transparency is binary. Pixels below 128 alpha become transparent and
+the remaining pixels are solid. Transparent frames clear before the next
+one is drawn. Use PNG or VP9 WebM for partial opacity. Ribbon blending now
+leaves uncovered pixels unchanged. This can remove small rounding losses on
+transparent artwork where the bounding rectangles of two ribbons overlap.
+
+Run `python -m pytest -q tests/test_dense_delivery.py` with FFmpeg installed
+to check dense layouts, input protection, transparency and timing.
+
 ### Encoder time limit
 
 The streaming FFmpeg writer allows 300 seconds for each frame write and

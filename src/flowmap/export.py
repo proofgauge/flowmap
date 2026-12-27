@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 from collections.abc import Iterator
+from math import isfinite
 from pathlib import Path
 
 from PIL import Image
@@ -18,6 +19,14 @@ from flowmap.renderer import render_frame
 from flowmap.themes import get_theme
 
 
+def _destination(dataset: FlowDataset, output_path: str | Path) -> Path:
+    target = Path(output_path)
+    source = getattr(dataset, "input_path", None)
+    if source and target.is_file() and Path(source).is_file() and target.samefile(source):
+        raise ValueError("Choose an output different from the input dataset")
+    return target
+
+
 def _require_ffmpeg() -> str:
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
@@ -28,6 +37,10 @@ def _require_ffmpeg() -> str:
 
 
 def _animation_count(config: RenderConfig) -> int:
+    if not isfinite(config.fps) or config.fps <= 0:
+        raise ValueError("Frame rate must be finite and positive")
+    if not isfinite(config.duration * config.fps) or config.duration <= 0:
+        raise ValueError("Duration must be finite and positive")
     return max(2, int(round(config.fps * config.duration)))
 
 
@@ -64,11 +77,33 @@ def export_png(
 ) -> Path:
     """Render and save a single high-resolution PNG frame."""
     cfg = config or RenderConfig()
-    final = Path(output_path)
+    final = _destination(dataset, output_path)
     with staged_output(final) as out:
         img = render_frame(dataset, cfg, progress=progress, particle_phase=particle_phase)
         img.save(out, format="PNG", optimize=True)
         return final
+
+
+def _gif_palette(frame: Image.Image, transparent: bool) -> Image.Image:
+    """Use a dedicated palette entry for GIF's one-bit transparency."""
+    palette = frame.convert("RGB").quantize(
+        colors=255 if transparent else 256, method=Image.Quantize.MEDIANCUT
+    )
+    if transparent:
+        alpha = frame.convert("RGBA").getchannel("A")
+        palette.paste(255, mask=alpha.point(lambda a: 255 if a < 128 else 0))
+        palette.info["transparency"] = 255
+    return palette
+
+
+def _gif_frames(dataset: FlowDataset, cfg: RenderConfig, expected: int) -> Iterator[Image.Image]:
+    count = 0
+    for count, frame in enumerate(iter_animation_frames(dataset, cfg), 1):
+        if count > expected or frame.size != (cfg.width, cfg.height):
+            raise ValueError(f"Unexpected GIF frame {count} with size {frame.size}")
+        yield frame
+    if count != expected:
+        raise ValueError(f"Received {count} GIF frames, expected {expected}")
 
 
 def export_gif(
@@ -78,10 +113,12 @@ def export_gif(
 ) -> Path:
     """Render and save a smooth, palette-optimized animated GIF."""
     cfg = config or RenderConfig(width=1200, height=675, fps=20, duration=4.0)
-    final = Path(output_path)
+    final = _destination(dataset, output_path)
     with staged_output(final) as out:
 
-        frames = list(iter_animation_frames(dataset, cfg))
+        count = _animation_count(cfg)
+        duration_ms = gif_delays(count, cfg.fps)
+        frames = _gif_frames(dataset, cfg, count)
         ffmpeg = shutil.which("ffmpeg")
 
         if ffmpeg and not cfg.transparent:
@@ -92,6 +129,10 @@ def export_gif(
                     frame.convert("RGB").save(tmp_path / f"f_{idx:05d}.png", format="PNG")
                 palette = tmp_path / "palette.png"
                 pattern = str(tmp_path / "f_%05d.png")
+                # FFmpeg rounds half ticks up and otherwise repeats the
+                # preceding delay on the last frame. Specify that delay.
+                last = int((count - 1) * 100 / cfg.fps + 0.5)
+                end = int(count * 100 / cfg.fps + 0.5)
                 subprocess.run(
                     [
                         ffmpeg,
@@ -122,6 +163,8 @@ def export_gif(
                         "paletteuse=dither=sierra2_4a",
                         "-loop",
                         "0",
+                        "-final_delay",
+                        str(max(1, end - last)),
                         str(out),
                     ],
                     check=True,
@@ -131,8 +174,8 @@ def export_gif(
             return final
 
         # Pure-Pillow fallback (also handles transparent GIFs)
-        duration_ms = gif_delays(len(frames), cfg.fps)
-        quantized = [f.convert("RGB").quantize(colors=256, method=Image.Quantize.MEDIANCUT) for f in frames]
+        quantized = [_gif_palette(frame, cfg.transparent) for frame in frames]
+        options = {"transparency": 255, "background": 255, "disposal": 2} if cfg.transparent else {}
         quantized[0].save(
             out,
             format="GIF",
@@ -140,7 +183,8 @@ def export_gif(
             append_images=quantized[1:],
             duration=duration_ms,
             loop=0,
-            optimize=True,
+            optimize=not cfg.transparent,
+            **options,
         )
         return final
 
@@ -172,8 +216,8 @@ def export_mp4(
             reveal_fraction=cfg.reveal_fraction,
         )
 
+    final = _destination(dataset, output_path)
     ffmpeg = _require_ffmpeg()
-    final = Path(output_path)
     with staged_output(final) as out:
 
         cmd = [
@@ -236,8 +280,8 @@ def export_webm(
         reveal_fraction=base.reveal_fraction,
     )
 
+    final = _destination(dataset, output_path)
     ffmpeg = _require_ffmpeg()
-    final = Path(output_path)
     with staged_output(final) as out:
 
         cmd = [

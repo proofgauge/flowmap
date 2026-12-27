@@ -86,25 +86,25 @@ def _make_background(
     c0 = np.array(theme.bg_primary, dtype=np.float32)
     c1 = np.array(theme.bg_secondary, dtype=np.float32)
 
-    # Subtle vertical gradient
-    bg = c0[None, None, :] * (1.0 - yy[:, :, None] * 0.55) + c1[None, None, :] * (yy[:, :, None] * 0.55)
-    bg = np.broadcast_to(bg, (height, width, 3)).copy()
-
-    # Optional radial vignette for studio depth
-    if theme.vignette_strength > 0:
-        dist2 = ((xx - 0.5) * 1.15) ** 2 + ((yy - 0.48) * 1.25) ** 2
-        vig = np.clip(1.0 - dist2 * theme.vignette_strength * 1.4, 0.72, 1.0)
-        bg = bg * vig[:, :, None]
-
-    # Subtle archival paper grain for editorial-cream
-    if theme.paper_grain > 0:
-        rng = np.random.default_rng(42)
-        noise = rng.normal(0.0, 255.0 * theme.paper_grain, size=(height, width, 1)).astype(np.float32)
-        bg = np.clip(bg + noise, 0.0, 255.0)
-
+    # Keep texture and vignette intermediates in short strips. A single
+    # row-major noise stream preserves the grain across strip boundaries.
     canvas = np.empty((height, width, 4), dtype=np.uint8)
-    canvas[:, :, :3] = np.clip(bg, 0.0, 255.0).astype(np.uint8)
     canvas[:, :, 3] = 255
+    rng = np.random.default_rng(42) if theme.paper_grain > 0 else None
+    x_distance = ((xx - 0.5) * 1.15) ** 2
+    step = max(1, 131072 // width)
+    for top in range(0, height, step):
+        rows = yy[top:top + step]
+        weight = rows[:, :, None] * 0.55
+        bg = c0[None, None, :] * (1.0 - weight) + c1[None, None, :] * weight
+        if theme.vignette_strength > 0:
+            dist2 = x_distance + ((rows - 0.48) * 1.25) ** 2
+            vig = np.clip(1.0 - dist2 * theme.vignette_strength * 1.4, 0.72, 1.0)
+            bg = bg * vig[:, :, None]
+        if rng is not None:
+            grain = rng.normal(0.0, 255.0 * theme.paper_grain, size=(len(rows), width, 1))
+            bg = bg + grain.astype(np.float32)
+        canvas[top:top + step, :, :3] = np.clip(bg, 0.0, 255.0).astype(np.uint8)
 
     # Theme-specific architectural details
     if theme.blueprint_grid and theme.grid_color is not None:
@@ -131,6 +131,34 @@ def _make_background(
         canvas[:bar_h, :, 2] = theme.accent[2]
 
     return canvas
+
+
+def _paint_mask(
+    region: np.ndarray, mask: Image.Image, colors: np.ndarray, opacity: float | None = None
+) -> None:
+    """Blend only covered pixels, limiting temporary arrays to a strip of rows."""
+    coverage = np.asarray(mask)
+    step = max(1, 131072 // region.shape[1])
+    for top in range(0, region.shape[0], step):
+        tile = coverage[top:top + step]
+        rows, cols = np.nonzero(tile)
+        if not len(rows):
+            continue
+        target = region[top:top + step]
+        pixels = target[rows, cols]
+        src = tile[rows, cols, None].astype(np.float32)
+        if opacity is None:
+            src /= 255.0
+        else:
+            src *= opacity / 255.0
+        dst = pixels[:, 3:4].astype(np.float32) / 255.0
+        alpha = src + dst * (1.0 - src)
+        rgb = (colors[cols] * src + pixels[:, :3] * dst * (1.0 - src)) / np.where(
+            alpha > 1e-6, alpha, 1.0
+        )
+        pixels[:, :3] = np.clip(rgb, 0.0, 255.0).astype(np.uint8)
+        pixels[:, 3:4] = np.clip(alpha * 255.0, 0.0, 255.0).astype(np.uint8)
+        target[rows, cols] = pixels
 
 
 def _composite_gradient_ribbon(
@@ -193,7 +221,6 @@ def _composite_gradient_ribbon(
     mask_img = Image.new("L", (bw, bh), 0)
     mdraw = ImageDraw.Draw(mask_img)
     mdraw.polygon(poly, fill=255)
-    mask = np.asarray(mask_img, dtype=np.float32) * (alpha / 255.0)
 
     # Horizontal gradient from source_color -> target_color across full [x0, x1] span
     col_x = np.arange(bx0, bx1, dtype=np.float32)
@@ -204,16 +231,7 @@ def _composite_gradient_ribbon(
 
     # Alpha-over composite onto RGBA canvas slice
     region = canvas[by0:by1, bx0:bx1]
-    src_a = mask[:, :, None]  # (bh, bw, 1)
-    dst_a = region[:, :, 3:4].astype(np.float32) / 255.0
-    out_a = src_a + dst_a * (1.0 - src_a)
-    safe_out_a = np.where(out_a > 1e-6, out_a, 1.0)
-
-    dst_rgb = region[:, :, :3].astype(np.float32)
-    out_rgb = (grad_rgb[None, :, :] * src_a + dst_rgb * dst_a * (1.0 - src_a)) / safe_out_a
-
-    region[:, :, :3] = np.clip(out_rgb, 0.0, 255.0).astype(np.uint8)
-    region[:, :, 3:4] = np.clip(out_a * 255.0, 0.0, 255.0).astype(np.uint8)
+    _paint_mask(region, mask_img, grad_rgb, alpha)
 
     # Crisp rim edge highlight along top and bottom curve
     if edge_alpha > 0 and len(top_pts) >= 2:
@@ -222,14 +240,8 @@ def _composite_gradient_ribbon(
         edge_w = max(1, int(round(1.1 * scale)))
         edraw.line(top_pts, fill=edge_alpha, width=edge_w)
         edraw.line(bot_pts, fill=int(edge_alpha * 0.65), width=edge_w)
-        emask = np.asarray(edge_mask_img, dtype=np.float32)[:, :, None] / 255.0
         rim_rgb = np.clip(grad_rgb * 1.18 + 22.0, 0.0, 255.0)
-        dst_a2 = region[:, :, 3:4].astype(np.float32) / 255.0
-        out_a2 = emask + dst_a2 * (1.0 - emask)
-        safe_a2 = np.where(out_a2 > 1e-6, out_a2, 1.0)
-        out_rgb2 = (rim_rgb[None, :, :] * emask + region[:, :, :3].astype(np.float32) * dst_a2 * (1.0 - emask)) / safe_a2
-        region[:, :, :3] = np.clip(out_rgb2, 0.0, 255.0).astype(np.uint8)
-        region[:, :, 3:4] = np.clip(out_a2 * 255.0, 0.0, 255.0).astype(np.uint8)
+        _paint_mask(region, edge_mask_img, rim_rgb)
 
 
 def _draw_particles(
@@ -324,6 +336,42 @@ class _LabelBox:
     align: str  # "left" | "right"
     x_anchor: float
     needs_pill: bool
+
+
+def _compact_labels(
+    boxes: list[_LabelBox],
+    draw: ImageDraw.ImageDraw,
+    style: str,
+    span: float,
+    max_width: float,
+    scale: int,
+    padding: int,
+):
+    """Keep dense columns legible with one line per node, including requested values."""
+    pitch = span / len(boxes)
+    gap = scale
+    text_width = max_width - (2 * padding if boxes[0].needs_pill else 0)
+    rows = [f"{b.title}  {b.meta}" if b.meta else b.title for b in boxes]
+    start = min(int(pitch - gap), 16 * scale)
+    for size in range(start, 8 * scale - 1, -1):
+        font = load_font(style, "label_bold", size)
+        dimensions = [_text_size(draw, text, font) for text in rows]
+        if any(h > pitch - gap for _, h in dimensions):
+            continue
+        if any(w > text_width for w, _ in dimensions):
+            continue
+        for b, text, (width, height) in zip(boxes, rows, dimensions, strict=True):
+            center = b.ideal_y + b.height / 2
+            b.height = height
+            b.width = width + (2 * padding if b.needs_pill else 0)
+            b.ideal_y = b.y = center - height / 2
+            b.title = text
+            b.meta = ""
+        return font, gap
+    raise ValueError(
+        "Labels do not fit. Increase the output dimensions, shorten names, "
+        "or disable values or percentages."
+    )
 
 
 def _resolve_label_collisions(
@@ -575,6 +623,8 @@ def render_frame(
         n_rev = node_reveals[s_idx]
         if n_rev <= 0.05:
             continue
+        label_font = f_label
+        pad_y = pill_py
         is_first = s_idx == 0
         is_last = s_idx == lay.num_stages - 1
         boxes: list[_LabelBox] = []
@@ -588,7 +638,7 @@ def render_frame(
                 parts.append(f"{pct:.1f}%" if pct < 10 else f"{pct:.0f}%")
             meta = " · ".join(parts)
 
-            tw1, th1 = _text_size(draw, fn.name, f_label)
+            tw1, th1 = _text_size(draw, fn.name, label_font)
             tw2, th2 = _text_size(draw, meta, f_meta) if meta else (0, 0)
             line_gap = int(round(3 * base_scale * s)) if meta else 0
             box_w = max(tw1, tw2) + (pill_px * 2 if (not is_first and not is_last) else 0)
@@ -623,19 +673,29 @@ def render_frame(
                 )
             )
 
-        _resolve_label_collisions(
-            boxes,
-            min_y=lay.plot_top * s - 4 * s,
-            max_y=lay.plot_bottom * s + 6 * s,
-            min_gap=min_label_vgap,
-        )
+        top = lay.plot_top * s - 4 * s
+        bottom = lay.plot_bottom * s + 6 * s
+        gap = min_label_vgap
+        if boxes and sum(b.height for b in boxes) + (len(boxes) - 1) * gap > bottom - top:
+            if is_first:
+                available = boxes[0].x_anchor - 2 * s
+            elif is_last:
+                available = w - boxes[0].x_anchor - 2 * s
+            else:
+                following = next((stage[0].x for stage in lay.stages[s_idx + 1:] if stage), lay.plot_right)
+                available = following * s - boxes[0].x_anchor - 2 * s
+            label_font, gap = _compact_labels(
+                boxes, draw, theme.font_style, bottom - top, available, s, pill_px
+            )
+            pad_y = 0
+        _resolve_label_collisions(boxes, min_y=top, max_y=bottom, min_gap=gap)
 
         for b in boxes:
             is_focused = b.node.name in focused_nodes
             text_alpha = int(round((255 if (not has_focus or is_focused) else 85) * n_rev))
             meta_alpha = int(round((215 if (not has_focus or is_focused) else 65) * n_rev))
 
-            tw1, th1 = _text_size(draw, b.title, f_label)
+            tw1, th1 = _text_size(draw, b.title, label_font)
             tw2, _ = _text_size(draw, b.meta, f_meta) if b.meta else (0, 0)
             line_gap = int(round(3 * base_scale * s)) if b.meta else 0
 
@@ -671,7 +731,7 @@ def render_frame(
                 )
                 tx1 = px0 + pill_px
                 tx2 = px0 + pill_px
-                ty1 = py0 + pill_py
+                ty1 = py0 + pad_y
             elif b.align == "right":
                 tx1 = b.x_anchor - tw1
                 tx2 = b.x_anchor - tw2
@@ -681,7 +741,7 @@ def render_frame(
                 tx2 = b.x_anchor
                 ty1 = b.y
 
-            draw.text((tx1, ty1), b.title, font=f_label, fill=(*theme.text_primary, text_alpha))
+            draw.text((tx1, ty1), b.title, font=label_font, fill=(*theme.text_primary, text_alpha))
             if b.meta:
                 draw.text(
                     (tx2, ty1 + th1 + line_gap),

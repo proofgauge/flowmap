@@ -41,6 +41,7 @@ class FlowDataset:
     stage_labels: list[str] = field(default_factory=list)
     node_colors: dict[str, str] = field(default_factory=dict)
     node_stages: dict[str, int] = field(default_factory=dict)
+    input_path: str | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not self.links:

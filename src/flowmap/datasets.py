@@ -149,17 +149,21 @@ def load_csv_text(
     source_note: str = "",
 ) -> FlowDataset:
     """Parse CSV text with columns: source,target,value[,stage[,color]]."""
-    reader = csv.DictReader(io.StringIO(text.strip()))
+    reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff").strip()))
     if reader.fieldnames is None:
         raise ValueError("CSV input is empty or missing a header row.")
 
-    field_map = {f.strip().lower(): f for f in reader.fieldnames if f}
+    field_map = {f.strip().lower(): f for f in reader.fieldnames if f and f.strip()}
+    if len(field_map) != len(reader.fieldnames):
+        raise ValueError("CSV column names must be present and unique")
     for required in ("source", "target", "value"):
         if required not in field_map:
             raise ValueError(f"CSV missing required column {required!r}. Found: {reader.fieldnames}")
 
     links: list[FlowLink] = []
     for row in reader:
+        if None in row:
+            raise ValueError(f"Unexpected extra CSV fields at line {reader.line_num}")
         src = (row.get(field_map["source"]) or "").strip()
         tgt = (row.get(field_map["target"]) or "").strip()
         val_raw = (row.get(field_map["value"]) or "").strip()
@@ -193,12 +197,22 @@ def load_csv_file(path: str | Path, **kwargs: str) -> FlowDataset:
     """Load a FlowDataset from a CSV file on disk."""
     p = Path(path)
     title = kwargs.pop("title", p.stem.replace("-", " ").replace("_", " ").title())
-    return load_csv_text(p.read_text(encoding="utf-8"), title=title, **kwargs)
+    dataset = load_csv_text(p.read_text(encoding="utf-8-sig"), title=title, **kwargs)
+    dataset.input_path = str(p.absolute())
+    return dataset
+
+
+def _stage_index(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, (float, int, str)):
+        raise ValueError("Expected an integer stage number")
+    if isinstance(value, float) and not value.is_integer():
+        raise ValueError("Expected an integer stage number")
+    return int(value)
 
 
 def load_json_text(text: str) -> FlowDataset:
     """Parse structured JSON into a FlowDataset."""
-    data = json.loads(text)
+    data = json.loads(text.lstrip("\ufeff"))
     if not isinstance(data, dict):
         raise ValueError("JSON dataset must be an object with a 'links' list.")
     raw_links = data.get("links")
@@ -206,16 +220,27 @@ def load_json_text(text: str) -> FlowDataset:
         raise ValueError("JSON dataset must contain a non-empty 'links' array.")
 
     links: list[FlowLink] = []
+    if not isinstance(data.get("stage_labels", []), list):
+        raise ValueError("stage_labels must be a list")
+    for field in ("node_colors", "node_stages"):
+        if not isinstance(data.get(field, {}), dict):
+            raise ValueError(f"{field} must be an object")
     for item in raw_links:
         if not isinstance(item, dict):
             raise ValueError("Each link in JSON must be an object.")
+        if any(item.get(key) is None for key in ("source", "target", "value")):
+            raise ValueError("Each link needs a source, target and value")
+        if isinstance(item["value"], (bool, dict, list)):
+            raise ValueError("Expected a numeric flow value")
         stage = item.get("stage")
+        if any(isinstance(item[key], (list, dict, bool)) for key in ("source", "target")):
+            raise ValueError("Expected a node name or a numeric identifier")
         links.append(
             FlowLink(
                 source=str(item["source"]),
                 target=str(item["target"]),
                 value=float(item["value"]),
-                stage=int(stage) if stage is not None else None,
+                stage=_stage_index(stage) if stage is not None else None,
                 color=str(item["color"]) if item.get("color") else None,
             )
         )
@@ -228,14 +253,16 @@ def load_json_text(text: str) -> FlowDataset:
         unit_prefix=str(data.get("unit_prefix", "")),
         stage_labels=[str(s) for s in data.get("stage_labels", [])],
         node_colors={str(k): str(v) for k, v in data.get("node_colors", {}).items()},
-        node_stages={str(k): int(v) for k, v in data.get("node_stages", {}).items()},
+        node_stages={str(k): _stage_index(v) for k, v in data.get("node_stages", {}).items()},
         links=links,
     )
 
 
 def load_json_file(path: str | Path) -> FlowDataset:
     """Load a FlowDataset from a JSON file on disk."""
-    return load_json_text(Path(path).read_text(encoding="utf-8"))
+    dataset = load_json_text(Path(path).read_text(encoding="utf-8-sig"))
+    dataset.input_path = str(Path(path).absolute())
+    return dataset
 
 
 def load_dataset(source: str | Path) -> FlowDataset:
@@ -258,12 +285,14 @@ def dataset_to_csv(dataset: FlowDataset) -> str:
     """Serialize a FlowDataset's links back to CSV text."""
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["source", "target", "value", "stage"])
+    include_color = any(link.color for link in dataset.links)
+    writer.writerow(["source", "target", "value", "stage"] + (["color"] if include_color else []))
     for link in dataset.links:
         writer.writerow([
             link.source,
             link.target,
             link.value,
             "" if link.stage is None else link.stage,
+            *([link.color or ""] if include_color else []),
         ])
     return buf.getvalue()
