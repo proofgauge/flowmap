@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import defaultdict, deque
+from math import isfinite
 
 from flowmap.models import FlowDataset, FlowLink, FlowNode, RibbonGeometry, SankeyLayout
 from flowmap.themes import RGB, Theme, hex_to_rgb
@@ -23,7 +24,8 @@ def _assign_stages(dataset: FlowDataset) -> dict[str, int]:
         outgoing[link.source].append(link)
         incoming[link.target].append(link)
 
-    stage: dict[str, int] = dict(dataset.node_stages)
+    # Unused style hints must not add phantom stages.
+    stage = {name: index for name, index in dataset.node_stages.items() if name in seen}
 
     # Respect explicit link.stage hints where provided
     for link in dataset.links:
@@ -34,26 +36,20 @@ def _assign_stages(dataset: FlowDataset) -> dict[str, int]:
             elif stage[link.target] <= stage[link.source]:
                 stage[link.target] = stage[link.source] + 1
 
-    # Seed any remaining root nodes (no incoming links) at stage 0
-    for name in nodes:
-        if name not in stage and not incoming[name]:
-            stage[name] = 0
-
-    # Longest-path relaxation for DAG ordering (bounded iterations to guard against accidental cycles)
-    max_iters = max(len(nodes) * 2, 16)
-    for _ in range(max_iters):
-        changed = False
-        for link in dataset.links:
-            s_src = stage.get(link.source, 0)
-            s_tgt = stage.get(link.target)
-            if s_tgt is None or s_tgt <= s_src:
-                stage[link.target] = s_src + 1
-                changed = True
-            if link.source not in stage:
-                stage[link.source] = s_src
-                changed = True
-        if not changed:
-            break
+    # Visit every edge once. A cycle cannot be drawn as a forward-only Sankey.
+    pending = {name: len(incoming[name]) for name in nodes}
+    roots = deque(name for name in nodes if not pending[name])
+    while roots:
+        name = roots.popleft()
+        next_stage = stage.setdefault(name, 0) + 1
+        for link in outgoing[name]:
+            target = link.target
+            stage[target] = max(stage.get(target, next_stage), next_stage)
+            pending[target] -= 1
+            if not pending[target]:
+                roots.append(target)
+    if any(pending.values()):
+        raise ValueError("Cycle detected. Use a distinct node at each step of a returning flow.")
 
     # Normalize stages to dense 0..S-1
     unique_stages = sorted(set(stage.values()))
@@ -170,6 +166,8 @@ def compute_layout(
     height: int = 900,
 ) -> SankeyLayout:
     """Compute a balanced, crossing-minimized multi-stage Sankey layout."""
+    if width <= 0 or height <= 0:
+        raise ValueError("Diagram dimensions must be positive")
     stage_of = _assign_stages(dataset)
     num_stages = max(stage_of.values()) + 1
 
@@ -183,6 +181,8 @@ def compute_layout(
         name: max(in_sum[name], out_sum[name]) for name in stage_of
     }
 
+    if not all(isfinite(value) for value in node_values.values()):
+        raise ValueError("Flow totals must be finite. Use smaller units.")
     raw_stages: list[list[str]] = [[] for _ in range(num_stages)]
     for name, st in stage_of.items():
         raw_stages[st].append(name)
@@ -192,6 +192,9 @@ def compute_layout(
     # Compute total flow as the max stage sum (usually stage 0 sum)
     stage_totals = [sum(node_values[n] for n in col) for col in ordered_stages]
     total_flow = max(stage_totals) if stage_totals else 1.0
+
+    if not isfinite(total_flow) or not isfinite(total_flow * height):
+        raise ValueError("Flow totals exceed the rendering range. Rescale the input values.")
 
     # Generous broadcast margins for title, headers, left/right outer labels, and source note
     plot_left = width * 0.165
@@ -205,6 +208,17 @@ def compute_layout(
     max_nodes_in_col = max((len(col) for col in ordered_stages), default=1)
     node_gap = max(10.0, min(24.0, plot_h / max(max_nodes_in_col * 4.2, 10.0)))
 
+    # Reserve at least one pixel for each band and separator. Keep the
+    # original spacing on diagrams with room for a five-pixel minimum.
+    if max_nodes_in_col * 2 - 1 > plot_h:
+        raise ValueError("Too many rows for this height. Increase the output height.")
+    if num_stages * 2 - 1 > plot_w:
+        raise ValueError("Too many stages for this width. Increase the output width.")
+    if node_w * num_stages + num_stages - 1 > plot_w:
+        node_w = plot_w / (num_stages * 2 - 1)
+    if 5 * max_nodes_in_col + node_gap * (max_nodes_in_col - 1) > plot_h:
+        node_gap = max(1.0, plot_h / (max_nodes_in_col * 4.2))
+
     # Uniform vertical scale so the busiest stage fits cleanly with node_gap padding
     scales: list[float] = []
     for col in ordered_stages:
@@ -213,6 +227,8 @@ def compute_layout(
         col_sum = sum(node_values[n] for n in col)
         avail = plot_h - node_gap * max(len(col) - 1, 0)
         if col_sum > 0 and avail > 0:
+            if not isfinite(avail / col_sum):
+                raise ValueError("Flow values are too small for rendering. Rescale the input.")
             scales.append(avail / col_sum)
     px_per_unit = min(scales) * 0.94 if scales else 1.0
 
@@ -245,11 +261,20 @@ def compute_layout(
     for s_idx, col in enumerate(ordered_stages):
         heights = [max(min_node_h, node_values[n] * px_per_unit) for n in col]
         total_h = sum(heights) + node_gap * max(len(col) - 1, 0)
-        # Rescale down gently if min_node_h pushed total_h slightly past plot_h
-        if total_h > plot_h and sum(heights) > 0:
-            shrink = (plot_h - node_gap * max(len(col) - 1, 0)) / sum(heights)
-            heights = [max(5.0, h * shrink) for h in heights]
-            total_h = sum(heights) + node_gap * max(len(col) - 1, 0)
+        if total_h > plot_h and heights:
+            room = plot_h - node_gap * (len(col) - 1)
+            minimum = min(5.0, room / len(col))
+            shrink = room / sum(heights)
+            fitted = [max(minimum, h * shrink) for h in heights]
+            if sum(fitted) > room + 1e-8:
+                # Reassign only the remaining space. Applying a height floor
+                # after scaling the entire column can push its last node out.
+                extra = max(0.0, room - minimum * len(col))
+                surplus = [h - minimum for h in fitted]
+                factor = extra / sum(surplus)
+                fitted = [minimum + h * factor for h in surplus]
+            heights = fitted
+            total_h = sum(heights) + node_gap * (len(col) - 1)
 
         y_cursor = plot_top + max(0.0, (plot_h - total_h) * 0.5)
         col_nodes: list[FlowNode] = []
@@ -290,6 +315,8 @@ def compute_layout(
                     weighted_y += nodes[lk.target].y_center * lk.value
                     weight_total += lk.value
                 if weight_total > 0:
+                    if not isfinite(weighted_y) or not isfinite(weight_total):
+                        raise ValueError("Flow totals exceed the rendering range. Rescale the input values.")
                     target_center = weighted_y / weight_total
                     target_y = target_center - fn.height * 0.5
                     fn.y = fn.y * 0.65 + target_y * 0.35
@@ -298,36 +325,35 @@ def compute_layout(
     # Compute exact ribbon port Y offsets sorted by opposite node Y to eliminate edge twists
     out_ports: dict[int, tuple[float, float]] = {}
     in_ports: dict[int, tuple[float, float]] = {}
-    link_index = {id(lk): i for i, lk in enumerate(dataset.links)}
+    # A Python caller can intentionally use the very same link instance twice.
+    source_indices: dict[str, list[int]] = defaultdict(list)
+    target_indices: dict[str, list[int]] = defaultdict(list)
+    for index, link in enumerate(dataset.links):
+        source_indices[link.source].append(index)
+        target_indices[link.target].append(index)
 
     for fn in nodes.values():
-        outs = adj_out_links[fn.name]
-        if outs:
-            outs_sorted = sorted(
-                outs,
-                key=lambda lk: (nodes[lk.target].y_center, nodes[lk.target].stage),
-            )
-            total_out = sum(lk.value for lk in outs_sorted)
-            scale = fn.height / total_out if total_out > 0 else 0.0
-            y_cur = fn.y
-            for lk in outs_sorted:
-                h = lk.value * scale
-                out_ports[link_index[id(lk)]] = (y_cur, y_cur + h)
-                y_cur += h
+        for indices, ports, outgoing in (
+            (source_indices[fn.name], out_ports, True),
+            (target_indices[fn.name], in_ports, False),
+        ):
+            def opposite(index: int, forward: bool = outgoing) -> tuple[float, int]:
+                link = dataset.links[index]
+                other = nodes[link.target if forward else link.source]
+                return other.y_center, other.stage if forward else -other.stage
 
-        ins = adj_in_links[fn.name]
-        if ins:
-            ins_sorted = sorted(
-                ins,
-                key=lambda lk: (nodes[lk.source].y_center, -nodes[lk.source].stage),
-            )
-            total_in = sum(lk.value for lk in ins_sorted)
-            scale = fn.height / total_in if total_in > 0 else 0.0
-            y_cur = fn.y
-            for lk in ins_sorted:
-                h = lk.value * scale
-                in_ports[link_index[id(lk)]] = (y_cur, y_cur + h)
-                y_cur += h
+            indices.sort(key=opposite)
+            total = sum(dataset.links[i].value for i in indices)
+            if not total:
+                continue
+            scale = fn.height / total
+            if not isfinite(scale):
+                raise ValueError("Flow values are too small for rendering. Rescale the input.")
+            cursor = fn.y
+            for i in indices:
+                band = dataset.links[i].value * scale
+                ports[i] = (cursor, cursor + band)
+                cursor += band
 
     ribbons: list[RibbonGeometry] = []
     for idx, lk in enumerate(dataset.links):

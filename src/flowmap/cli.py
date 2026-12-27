@@ -6,6 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from flowmap._output import staged_output
 from flowmap.datasets import DATASET_NAMES, get_builtin_dataset, load_dataset
 from flowmap.export import export_gif, export_mp4, export_png, export_webm
 from flowmap.models import RenderConfig
@@ -67,6 +68,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    try:
+        return _run(args, parser)
+    except (OSError, ValueError, RuntimeError, OverflowError) as exc:
+        parser.error(str(exc))
+
+
+def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if args.command == "datasets":
         for name in DATASET_NAMES:
             ds = get_builtin_dataset(name)
@@ -81,9 +89,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "proof-sheet":
         out = Path(args.output)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        img = render_proof_sheet(width=args.width, height=args.height)
-        img.save(out, format="PNG", optimize=True)
+        with staged_output(out) as staged:
+            img = render_proof_sheet(width=args.width, height=args.height)
+            img.save(staged, format="PNG", optimize=True)
         print(f"Saved proof sheet to {out} ({img.width}x{img.height})")
         return 0
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from math import isfinite
 
 
 @dataclass(slots=True)
@@ -23,8 +24,8 @@ class FlowLink:
         if self.source == self.target:
             raise ValueError(f"Self-loop detected on node {self.source!r}.")
         self.value = float(self.value)
-        if self.value <= 0:
-            raise ValueError(f"FlowLink value must be positive, got {self.value}.")
+        if not isfinite(self.value) or self.value <= 0:
+            raise ValueError(f"FlowLink value must be positive and finite, got {self.value}.")
 
 
 @dataclass(slots=True)
@@ -40,6 +41,7 @@ class FlowDataset:
     stage_labels: list[str] = field(default_factory=list)
     node_colors: dict[str, str] = field(default_factory=dict)
     node_stages: dict[str, int] = field(default_factory=dict)
+    input_path: str | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not self.links:

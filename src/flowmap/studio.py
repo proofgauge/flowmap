@@ -30,6 +30,7 @@ STUDIO_HTML = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>flowmap studio</title>
 <style>
+:root { color-scheme: dark; }
   :root {
     --bg: #0b0f19;
     --panel: #111827;
@@ -142,10 +143,54 @@ STUDIO_HTML = """<!DOCTYPE html>
     font-size: 12px;
     color: var(--muted);
   }
+
+  /* Keep both work areas reachable when a second column no longer fits. */
+  .studio-nav { display: none; }
+  #studio-editor, #studio-preview { min-width: 0; }
+  #status { max-width: 100%; overflow-wrap: anywhere; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  @media (max-width: 800px) {
+    html { scroll-padding-top: 52px; }
+    body { display: block; height: auto; overflow: visible; }
+    .studio-nav {
+      display: flex;
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      background: var(--bg);
+      border-bottom: 1px solid var(--border);
+    }
+    .studio-nav a {
+      flex: 1;
+      color: var(--accent);
+      text-align: center;
+      padding: 13px 4px;
+      font-size: 15px;
+      font-weight: 600;
+      text-underline-offset: 3px;
+    }
+    .studio-nav a:focus-visible { outline-offset: -3px; }
+    aside { border-right: 0; padding: 14px; overflow: visible; }
+    .row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .row > *, select, input, textarea { min-width: 0; max-width: 100%; }
+    button, select, input:not([type="checkbox"]) { min-height: 44px; }
+    select, textarea, input[type="text"], input[type="number"] { font-size: 16px; }
+    button { white-space: normal; overflow-wrap: anywhere; }
+    main { padding: 14px; overflow: visible; }
+    #preview { width: 100%; height: auto; max-height: 70vh; object-fit: contain; }
+    .btn-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 420px) {
+    .row { grid-template-columns: minmax(0, 1fr); }
+  }
 </style>
 </head>
 <body>
-  <aside>
+  <nav class="studio-nav" aria-label="Studio sections">
+    <a href="#studio-editor">Settings</a>
+    <a href="#studio-preview">Preview</a>
+  </nav>
+  <aside id="studio-editor" tabindex="-1" aria-label="Settings">
     <header>
       <h1>flowmap studio <span class="badge">v1.0</span></h1>
     </header>
@@ -195,9 +240,9 @@ STUDIO_HTML = """<!DOCTYPE html>
       <button onclick="downloadExport('webm')">Export WebM Alpha</button>
     </div>
   </aside>
-  <main>
+  <main id="studio-preview" tabindex="-1" aria-label="Preview">
     <img id="preview" alt="Live Sankey preview" />
-    <div id="status">Ready.</div>
+    <div id="status" role="status">Ready.</div>
   </main>
 <script>
   async function init() {
